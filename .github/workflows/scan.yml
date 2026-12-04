@@ -1,0 +1,60 @@
+name: fvg-scan
+
+on:
+  schedule:
+    - cron: "*/5 * * * *"      # every 5 minutes (GitHub can be a few minutes late)
+  workflow_dispatch:           # lets you press a Run button yourself
+    inputs:
+      mode:
+        description: "scan = normal | list = show all current setups in the log | test = send a test Telegram message"
+        type: choice
+        default: scan
+        options: [scan, list, test]
+
+permissions:
+  contents: write              # needed so the bot can save its memory (state.json)
+
+concurrency:
+  group: fvg-scan
+  cancel-in-progress: false
+
+jobs:
+  scan:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install packages
+        run: pip install yfinance pandas numpy requests
+
+      - name: Run scanner
+        env:
+          DISCORD_WEBHOOK_URL: ${{ secrets.DISCORD_WEBHOOK_URL }}
+          TELEGRAM_TOKEN: ${{ secrets.TELEGRAM_TOKEN }}
+          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+          DISPLAY_TZ: Asia/Karachi
+          MODE: ${{ github.event.inputs.mode }}
+        run: |
+          case "$MODE" in
+            list) python scanner.py --list ;;
+            test) python scanner.py --test ;;
+            *)    python scanner.py ;;
+          esac
+
+      - name: Save memory (state.json)
+        if: always()
+        run: |
+          if [ -f state.json ]; then
+            git config user.name "fvg-bot"
+            git config user.email "fvg-bot@users.noreply.github.com"
+            git add state.json
+            if ! git diff --cached --quiet; then
+              git commit -m "update state"
+              git push
+            fi
+          fi
