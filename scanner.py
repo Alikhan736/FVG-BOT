@@ -246,9 +246,10 @@ def load_state():
             st = json.load(f)
         st.setdefault("seeded", [])
         st.setdefault("seen", {})
+        st.setdefault("warned", {})
         return st
     except (FileNotFoundError, json.JSONDecodeError):
-        return {"seeded": [], "seen": {}}
+        return {"seeded": [], "seen": {}, "warned": {}}
 
 
 def save_state(state, before):
@@ -261,14 +262,16 @@ def save_state(state, before):
 # ---------------------------- main ----------------------------
 
 def get_setups(now):
-    """Download data and scan everything. Returns {symbol: (setups, price, decimals)}."""
-    result = {}
+    """Download data and scan everything.
+    Returns ({symbol: (setups, price, decimals)}, {symbol: error text})."""
+    result, errors = {}, {}
     for name, (ticker, dec) in SYMBOLS.items():
         try:
             d15 = download(ticker, "15m", ["59d", "1mo"])
             d1h = download(ticker, "1h", ["729d", "2y", "max"])
         except Exception as e:  # noqa: BLE001
             print(f"[skip] {name}: {e}")
+            errors[name] = str(e)[:150]
             continue
         frames = {"15m": d15, "1H": d1h,
                   "45m": rebuild(d15, 45), "4H": rebuild(d1h, 240), "1D": rebuild(d1h, 1440)}
@@ -278,12 +281,15 @@ def get_setups(now):
         price = float(d15["Close"].iloc[-1])
         print(f"{name}: last candle {d15.index[-1]}  price {price}  setups {len(setups)}")
         result[name] = (setups, price, dec)
-    return result
+    return result, errors
 
 
 def cmd_list():
     now = pd.Timestamp.now(tz="UTC")
-    for name, (setups, price, dec) in get_setups(now).items():
+    result, errors = get_setups(now)
+    for name, err in errors.items():
+        print(f"\n===== {name}: NO DATA ({err}) =====")
+    for name, (setups, price, dec) in result.items():
         print(f"\n===== {name}  (price {fmt_price(price, dec)}) =====")
         if not setups:
             print("  nothing")
@@ -304,8 +310,21 @@ def cmd_run():
     seen = state["seen"]
     now_iso = now.isoformat()
 
+    result, errors = get_setups(now)
+
+    # Tell you (at most once every 12 hours per market) when a market has no data
+    warned = state["warned"]
+    for name, err in errors.items():
+        last = warned.get(name)
+        if last is None or pd.Timestamp(last) < now - pd.Timedelta(hours=12):
+            if notify(f"Data problem: no prices for {name}.\n{err}\n"
+                      f"The bot skips {name} until this is fixed. Next reminder in 12 hours."):
+                warned[name] = now_iso
+    for name in result:
+        warned.pop(name, None)           # data is back, forget the warning
+
     to_alert, seeded_msgs = [], []
-    for name, (setups, price, dec) in get_setups(now).items():
+    for name, (setups, price, dec) in result.items():
         triggered = [s for s in setups if s["status"] == "triggered" and s["id"] not in seen]
         if name not in state["seeded"]:
             # First time we see this symbol: remember old stuff silently (you said no old alerts)
